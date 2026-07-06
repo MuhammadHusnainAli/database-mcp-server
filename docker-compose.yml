@@ -1,0 +1,66 @@
+services:
+
+  # ── MySQL database ────────────────────────────────────────────────────────
+  db:
+    image: mysql:8.4
+    container_name: database-mcp-db
+    restart: unless-stopped
+
+    # All credentials come from root .env via docker-compose variable substitution.
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+
+    ports:
+      - "${MYSQL_EXPOSED_PORT:-8005}:3306"
+
+    volumes:
+      - db_data:/var/lib/mysql
+      - ./database/table.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./database/data.sql:/docker-entrypoint-initdb.d/02_data.sql:ro
+
+    healthcheck:
+      test:
+        - CMD
+        - mysqladmin
+        - ping
+        - -h
+        - "127.0.0.1"
+        - -u
+        - ${MYSQL_USER}
+        - -p${MYSQL_PASSWORD}
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ── MCP server ────────────────────────────────────────────────────────────
+  mcp:
+    build: .
+    container_name: database-mcp-server
+    restart: unless-stopped
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    ports:
+      - "${MCP_PORT:-8001}:8000"
+
+    # Load all vars from root .env into the container environment.
+    env_file:
+      - .env
+
+    # Override host/port so the MCP server reaches MySQL via the internal
+    # Docker network (service name "db") instead of 127.0.0.1:8005.
+    environment:
+      MYSQL_HOST: db
+      MYSQL_PORT: "3306"
+
+    command: ["--transport", "sse"]
+
+volumes:
+  db_data:
+    driver: local
