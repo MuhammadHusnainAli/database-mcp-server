@@ -1,0 +1,63 @@
+name: dev-ci
+
+# Build the image and run the test suite on every push (and PR) to dev.
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    # Throwaway MySQL for the integration tests. Mirrors the local test DB:
+    # user mcp / password mcppass with ALL privileges on the testdb schema.
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: testroot
+          MYSQL_DATABASE: testdb
+          MYSQL_USER: mcp
+          MYSQL_PASSWORD: mcppass
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -ptestroot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t database-mcp-server:ci .
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies (incl. dev)
+        run: uv sync --group dev
+
+      - name: Install MySQL client
+        run: sudo apt-get update && sudo apt-get install -y default-mysql-client
+
+      - name: Load sample schema into MySQL
+        run: |
+          mysql -h 127.0.0.1 -P 3306 -uroot -ptestroot testdb < database/table.sql
+          mysql -h 127.0.0.1 -P 3306 -uroot -ptestroot testdb < database/data.sql
+
+      - name: Run tests
+        env:
+          MCP_TEST_HOST: 127.0.0.1
+          MCP_TEST_PORT: "3306"
+          MCP_TEST_USER: mcp
+          MCP_TEST_PASSWORD: mcppass
+          MCP_TEST_DB: testdb
+        run: uv run pytest -q

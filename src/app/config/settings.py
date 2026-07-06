@@ -23,19 +23,21 @@ class Settings(BaseSettings):
     """
     Pydantic settings for the MCP server and MySQL client.
 
-    Required environment variables:
-        MYSQL_DATABASE
-        MYSQL_QUERY_TIMEOUT_SECONDS
-        MCP_DEFAULT_ROW_LIMIT
-        MCP_MAX_SAMPLE_ROWS
-        MCP_MAX_QUERY_ROWS
-        MCP_MAX_TABLES_LIST
-        MCP_MAX_SCHEMA_ROWS
-        MCP_MAX_COLUMNS_PER_TABLE
+    Every value is loaded from the environment (.env) — there are no code
+    defaults. All of the following variables must be present or Settings
+    construction raises pydantic.ValidationError at start-up:
 
-    Optional:
-        MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD
-        MYSQL_EXCLUDED_TABLES (comma-separated table names; empty = none)
+        MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE
+        MYSQL_QUERY_TIMEOUT_SECONDS
+        MYSQL_EXCLUDED_TABLES (may be empty: no exclusions)
+        MCP_DEFAULT_ROW_LIMIT, MCP_MAX_SAMPLE_ROWS, MCP_MAX_QUERY_ROWS
+        MCP_MAX_TABLES_LIST, MCP_MAX_SCHEMA_ROWS, MCP_MAX_COLUMNS_PER_TABLE
+        MCP_API_KEY (may be empty: HTTP auth disabled)
+        MCP_RATE_LIMIT_MAX_CALLS, MCP_RATE_LIMIT_WINDOW_SECONDS
+        MCP_ENABLE_WRITES, MCP_ENABLE_DDL
+        MCP_MAX_AFFECTED_ROWS, MCP_SCHEMA_CACHE_TTL_SECONDS
+
+    Copy .env.example to .env and fill in every value.
 
     Attributes:
         excluded_tables: Normalized lowercase table names blocked from every tool.
@@ -43,15 +45,20 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_file_encoding="utf-8",
-        extra="ignore",
-        case_sensitive=False,
+        extra="forbid",
+        case_sensitive=True,
     )
 
-    mysql_host: str = Field(default="127.0.0.1", validation_alias="MYSQL_HOST")
-    mysql_port: int = Field(default=3306, validation_alias="MYSQL_PORT")
-    mysql_user: str = Field(default="readonly", validation_alias="MYSQL_USER")
-    mysql_password: str = Field(default="", validation_alias="MYSQL_PASSWORD")
-    mysql_database: str = Field(default="", validation_alias="MYSQL_DATABASE")
+    # Every value is loaded from the environment (.env). There are no code
+    # defaults: each variable below must be present in the environment or a
+    # loaded .env file, or Settings construction fails at start-up. Copy
+    # .env.example to .env and fill it in.
+
+    mysql_host: str = Field(validation_alias="MYSQL_HOST")
+    mysql_port: int = Field(validation_alias="MYSQL_PORT")
+    mysql_user: str = Field(validation_alias="MYSQL_USER")
+    mysql_password: str = Field(validation_alias="MYSQL_PASSWORD")
+    mysql_database: str = Field(validation_alias="MYSQL_DATABASE")
 
     query_timeout_seconds: int = Field(validation_alias="MYSQL_QUERY_TIMEOUT_SECONDS")
     default_row_limit: int = Field(validation_alias="MCP_DEFAULT_ROW_LIMIT")
@@ -61,14 +68,24 @@ class Settings(BaseSettings):
     max_schema_rows: int = Field(validation_alias="MCP_MAX_SCHEMA_ROWS")
     max_columns_per_table: int = Field(validation_alias="MCP_MAX_COLUMNS_PER_TABLE")
 
-    excluded_tables_raw: str = Field(default="", validation_alias="MYSQL_EXCLUDED_TABLES")
+    excluded_tables_raw: str = Field(validation_alias="MYSQL_EXCLUDED_TABLES")
 
-    mcp_api_key: str = Field(default="", validation_alias="MCP_API_KEY")
+    mcp_api_key: str = Field(validation_alias="MCP_API_KEY")
 
-    rate_limit_max_calls: int = Field(default=60, validation_alias="MCP_RATE_LIMIT_MAX_CALLS")
-    rate_limit_window_seconds: int = Field(
-        default=60, validation_alias="MCP_RATE_LIMIT_WINDOW_SECONDS"
-    )
+    rate_limit_max_calls: int = Field(validation_alias="MCP_RATE_LIMIT_MAX_CALLS")
+    rate_limit_window_seconds: int = Field(validation_alias="MCP_RATE_LIMIT_WINDOW_SECONDS")
+
+    # Write / DDL master switches. Set both to false in .env to keep a fresh
+    # install strictly read-only even if a write tool is enabled in enable_tools.yml.
+    enable_writes: bool = Field(validation_alias="MCP_ENABLE_WRITES")
+    enable_ddl: bool = Field(validation_alias="MCP_ENABLE_DDL")
+
+    # Hard ceiling on rows a single UPDATE/DELETE may affect. The tool runs the
+    # statement in a transaction and rolls back if this cap is exceeded.
+    max_affected_rows: int = Field(validation_alias="MCP_MAX_AFFECTED_ROWS")
+
+    # TTL for the schema-introspection cache (0 disables caching entirely).
+    schema_cache_ttl_seconds: int = Field(validation_alias="MCP_SCHEMA_CACHE_TTL_SECONDS")
 
     @field_validator("rate_limit_max_calls")
     @classmethod
@@ -106,6 +123,44 @@ class Settings(BaseSettings):
         """
         if v < 1:
             raise ValueError("MCP_RATE_LIMIT_WINDOW_SECONDS must be >= 1")
+        return v
+
+    @field_validator("max_affected_rows")
+    @classmethod
+    def max_affected_rows_positive(cls, v: int) -> int:
+        """
+        Require the UPDATE/DELETE affected-row cap to be at least 1.
+
+        Args:
+            v: MCP_MAX_AFFECTED_ROWS.
+
+        Returns:
+            Same value.
+
+        Raises:
+            ValueError: If below 1.
+        """
+        if v < 1:
+            raise ValueError("MCP_MAX_AFFECTED_ROWS must be >= 1")
+        return v
+
+    @field_validator("schema_cache_ttl_seconds")
+    @classmethod
+    def schema_cache_ttl_non_negative(cls, v: int) -> int:
+        """
+        Allow 0 (disables caching) or any positive TTL in seconds.
+
+        Args:
+            v: MCP_SCHEMA_CACHE_TTL_SECONDS.
+
+        Returns:
+            Same value.
+
+        Raises:
+            ValueError: If negative.
+        """
+        if v < 0:
+            raise ValueError("MCP_SCHEMA_CACHE_TTL_SECONDS must be >= 0 (0 disables caching)")
         return v
 
     @field_validator("excluded_tables_raw")

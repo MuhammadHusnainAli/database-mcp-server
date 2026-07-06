@@ -1,0 +1,67 @@
+# Tool exposure configuration
+#
+# Controls which MCP tools are registered (exposed to clients) when the server
+# starts. A tool that is disabled here is never registered, so clients cannot
+# see or call it at all. This file is read once at start-up by
+# app.config.tool_config. Edit it and restart the server to apply changes.
+#
+# Resolution order for a single tool (first match wins):
+#   1. Listed under "disable"           => OFF
+#   2. Has an explicit value in "tools" => that true/false value
+#   3. Listed under "enable"            => ON
+#   4. "enable" is a non-empty list     => OFF (whitelist mode)
+#   5. otherwise                        => "default"
+#
+# You can use whichever style you prefer: a per-tool boolean map ("tools"),
+# allow/deny lists ("enable" / "disable"), or a mix. If this file is missing
+# or empty, every tool is enabled.
+
+# Fallback state for any tool not mentioned anywhere below.
+default: true
+
+# Per-tool on/off switches (explicit, highest precedence besides "disable").
+tools:
+  # Read-only query tools.
+  get_table_names: true
+  explore_table: true
+  get_full_schema: true
+  run_select_query: true
+  # Broader raw-query tool (SHOW / DESCRIBE / EXPLAIN in addition to SELECT).
+  # Disabled by default as an example. Flip to true to expose it.
+  run_raw_query: false
+
+  # Read-only schema introspection (safe, results are cached).
+  get_table_schema: true
+  get_table_indexes: true
+  get_foreign_keys: true
+  count_rows: true
+  get_database_stats: true
+  search_columns: true
+
+  # Schema cache management.
+  refresh_schema_cache: true
+
+  # Write tools (DML). Also require MCP_ENABLE_WRITES=true in the environment.
+  # Disabled here by default; enabling them alone is not enough to write.
+  insert_row: false
+  update_rows: false
+  delete_rows: false
+
+  # Structural tools (DDL). Also require MCP_ENABLE_DDL=true in the environment.
+  # Destructive; disabled here by default.
+  add_column: false
+  drop_column: false
+  rename_column: false
+  modify_column: false
+  create_table: false
+  rename_table: false
+  truncate_table: false
+  drop_table: false
+
+# Allow-list. If this list is non-empty, ONLY the tools named here (plus any
+# set to true under "tools") are exposed; everything else is turned off.
+# Leave empty to keep the map/default behaviour above.
+enable: []
+
+# Deny-list. Always wins: anything named here is off regardless of the rest.
+disable: []

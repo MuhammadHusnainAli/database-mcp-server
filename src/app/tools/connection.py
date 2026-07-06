@@ -103,3 +103,97 @@ async def fetch_many(sql: str, max_rows: int, args: tuple[Any, ...] | None = Non
             rows = list(await cur.fetchmany(max_rows))
     _log.info("fetch_many returned %d rows (cap=%d)", len(rows), max_rows)
     return rows
+
+
+async def fetch_scalar(sql: str, args: tuple[Any, ...] | None = None) -> Any:
+    """
+    Execute one statement and return the first column of the first row.
+
+    Args:
+        sql: SQL with optional %s placeholders (e.g. ``SELECT COUNT(*) ...``).
+        args: Bind values.
+
+    Returns:
+        The first column value, or None if no rows were returned.
+
+    Raises:
+        asyncmy.Error: On execution errors.
+    """
+    pool = _require_pool()
+    async with pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(sql, args or ())
+            row = await cur.fetchone()
+    return None if row is None else row[0]
+
+
+async def execute_write(sql: str, args: tuple[Any, ...] | None = None) -> int:
+    """
+    Execute one INSERT/DDL statement and return the affected row count.
+
+    Uses the pool's autocommit connection. Suitable for INSERT and DDL, where
+    row-count capping is not required (DDL implicitly commits in MySQL).
+
+    Args:
+        sql: Single write statement with optional %s placeholders.
+        args: Bind values.
+
+    Returns:
+        cursor.rowcount for the statement.
+
+    Raises:
+        asyncmy.Error: On execution errors.
+    """
+    _log.info("execute_write: %s | args=%s", sql.strip(), args)
+    pool = _require_pool()
+    async with pool.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(sql, args or ())
+            affected = cur.rowcount
+    _log.info("execute_write affected %d rows", affected)
+    return affected
+
+
+async def execute_write_capped(
+    sql: str, args: tuple[Any, ...] | None, max_affected: int
+) -> int:
+    """
+    Execute an UPDATE/DELETE inside a transaction, rolling back if it would
+    affect more than ``max_affected`` rows.
+
+    The statement runs, its rowcount is inspected, and the transaction is only
+    committed when the count is within the cap. This guarantees an overly broad
+    mutation never persists, even under a concurrent write.
+
+    Args:
+        sql: Single UPDATE or DELETE statement with optional %s placeholders.
+        args: Bind values.
+        max_affected: Inclusive upper bound on rows the statement may change.
+
+    Returns:
+        Number of rows affected (always <= max_affected on success).
+
+    Raises:
+        ValueError: If the statement would affect more than max_affected rows.
+        asyncmy.Error: On execution errors.
+    """
+    _log.info("execute_write_capped(cap=%d): %s | args=%s", max_affected, sql.strip(), args)
+    pool = _require_pool()
+    async with pool.acquire() as conn:
+        await conn.begin()
+        try:
+            async with conn.cursor() as cur:
+                await cur.execute(sql, args or ())
+                affected = cur.rowcount
+            if affected > max_affected:
+                await conn.rollback()
+                raise ValueError(
+                    f"Refusing to modify {affected} rows: exceeds MCP_MAX_AFFECTED_ROWS "
+                    f"limit of {max_affected}. Narrow the WHERE clause and retry."
+                )
+            await conn.commit()
+        except BaseException:
+            await conn.rollback()
+            raise
+    _log.info("execute_write_capped committed %d rows", affected)
+    return affected

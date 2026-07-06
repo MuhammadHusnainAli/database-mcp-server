@@ -8,7 +8,9 @@ A free, open-source, **read-only MySQL MCP server** that lets AI assistants (Cla
 
 ## What It Does
 
-Connects your MySQL database to any MCP-compatible AI client and exposes five safe, read-only tools:
+Connects your MySQL database to any MCP-compatible AI client. Which tools are exposed is fully controlled by [`enable_tools.yml`](#tool-exposure-enable_toolsyml); by default only the read-only tools are on.
+
+**Read-only query tools**
 
 | Tool | Description |
 |---|---|
@@ -18,7 +20,36 @@ Connects your MySQL database to any MCP-compatible AI client and exposes five sa
 | `run_select_query` | Runs `SELECT` / `WITH … SELECT` statements only |
 | `run_raw_query` | Broader read-only support: `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` |
 
-Every query is validated before execution. Write operations (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, etc.) are blocked at the application layer regardless of the MySQL user's privileges.
+**Read-only schema introspection** (results cached for `MCP_SCHEMA_CACHE_TTL_SECONDS`)
+
+| Tool | Description |
+|---|---|
+| `get_table_schema` | `CREATE TABLE` statement + column metadata for one table |
+| `get_table_indexes` | Indexes / keys for one table |
+| `get_foreign_keys` | Foreign-key relationships (one table or the whole database) |
+| `count_rows` | Exact row count, optionally filtered by a `WHERE` clause |
+| `get_database_stats` | Per-table size and estimated row counts |
+| `search_columns` | Find tables/columns whose name matches a `LIKE` pattern |
+| `refresh_schema_cache` | Clear the schema cache so the next read reloads fresh |
+
+**Write tools (DML)** — off by default; require `MCP_ENABLE_WRITES=true` **and** enabling in `enable_tools.yml`
+
+| Tool | Description |
+|---|---|
+| `insert_row` | Insert one parameter-bound row |
+| `update_rows` | Update rows (mandatory `WHERE`, confirm token, affected-row cap) |
+| `delete_rows` | Delete rows (mandatory `WHERE`, confirm token, affected-row cap) |
+
+**Structural tools (DDL)** — off by default; require `MCP_ENABLE_DDL=true` **and** enabling in `enable_tools.yml`
+
+| Tool | Description |
+|---|---|
+| `create_table` | Create a table from a validated column spec |
+| `add_column` / `drop_column` | Add or drop a column (drop needs a confirm token) |
+| `rename_column` / `modify_column` | Rename a column or change its type/nullability |
+| `rename_table` / `truncate_table` / `drop_table` | Rename, empty, or drop a table (each needs a confirm token) |
+
+Every read query is validated before execution. Write and DDL tools are gated behind two independent switches (an env master flag **and** `enable_tools.yml`), reject excluded tables, validate identifiers and column types, require a `WHERE` clause for updates/deletes, and roll back any statement that would affect more than `MCP_MAX_AFFECTED_ROWS` rows. If you keep the defaults, the server stays strictly read-only.
 
 All tools require an `api_key` argument — the server validates it against `MCP_API_KEY` from your `.env` before touching the database.
 
@@ -128,6 +159,76 @@ cd ..   # back to repo root
 CLIENT_PORT=8001 uv run mcp dev src/app/main.py
 # Inspector UI: http://localhost:8001
 ```
+
+See [MCP Inspector](#mcp-inspector) below for a standalone `npx` workflow and how to free busy ports.
+
+---
+
+## MCP Inspector
+
+The [MCP Inspector](https://github.com/modelcontextprotocol/inspector) is a browser UI for calling this server's tools by hand — useful for verifying `enable_tools.yml`, testing write/DDL guards, and inspecting responses.
+
+**1. Install it (once)**
+
+```bash
+# Global install (recommended)
+npm install -g @modelcontextprotocol/inspector
+
+# …or run it on demand without installing, via npx
+npx @modelcontextprotocol/inspector --help
+```
+
+**2. Run it against this server**
+
+```bash
+# stdio transport — Inspector launches the server for you
+npx @modelcontextprotocol/inspector uv run mcp run src/app/main.py
+
+# …or point it at an already-running SSE server (docker compose up)
+npx @modelcontextprotocol/inspector
+# then in the UI choose "SSE" and enter http://localhost:8001/sse
+# add header:  Authorization: Bearer <MCP_API_KEY>
+```
+
+The Inspector serves its UI on **port 6274** and a proxy on **port 6277** by default. Override with `CLIENT_PORT` / `SERVER_PORT`:
+
+```bash
+CLIENT_PORT=8080 SERVER_PORT=8081 npx @modelcontextprotocol/inspector uv run mcp run src/app/main.py
+```
+
+**3. Clear a busy port**
+
+If startup fails with `EADDRINUSE`, free the port (6274 / 6277 for the Inspector, 8001 for the SSE server, 8005 for MySQL) first.
+
+Ubuntu / Linux:
+
+```bash
+# by port, using fuser
+fuser -k 6274/tcp
+
+# …or with lsof
+lsof -ti:6274 | xargs -r kill -9
+```
+
+macOS:
+
+```bash
+lsof -ti:6274 | xargs kill -9
+```
+
+Windows (PowerShell):
+
+```powershell
+Get-Process -Id (Get-NetTCPConnection -LocalPort 6274).OwningProcess | Stop-Process -Force
+```
+
+Windows (Command Prompt):
+
+```bat
+for /f "tokens=5" %a in ('netstat -ano ^| findstr :6274') do taskkill /PID %a /F
+```
+
+Replace `6274` with whichever port you need to free.
 
 ---
 
@@ -262,11 +363,45 @@ For docker-compose, the root `.env` is the single source of truth — `MYSQL_HOS
 | `MCP_RATE_LIMIT_MAX_CALLS` | `60` | Max calls per tool per window (`0` = disabled) |
 | `MCP_RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding window size in seconds |
 
+### Writes, DDL & Caching
+
+| Variable | Default | Description |
+|---|---|---|
+| `MCP_ENABLE_WRITES` | `false` | Master switch for DML tools (`insert_row`, `update_rows`, `delete_rows`). Must also be enabled in `enable_tools.yml` |
+| `MCP_ENABLE_DDL` | `false` | Master switch for DDL tools (`create_table`, `add_column`, `drop_table`, …). Must also be enabled in `enable_tools.yml` |
+| `MCP_MAX_AFFECTED_ROWS` | `1000` | Hard cap on rows a single `update_rows`/`delete_rows` may change; the statement is rolled back if exceeded |
+| `MCP_SCHEMA_CACHE_TTL_SECONDS` | `30` | TTL for the schema-introspection cache (`0` disables caching). Invalidated automatically after any DDL |
+
 ### Table Exclusions
 
 | Variable | Default | Description |
 |---|---|---|
 | `MYSQL_EXCLUDED_TABLES` | _(empty)_ | Comma-separated table names hidden from all tools (e.g. `sessions,api_keys`) |
+
+### Tool Exposure (`enable_tools.yml`)
+
+Which tools the server registers is controlled by `src/app/config/enable_tools.yml`, read once at start-up. A disabled tool is never registered, so clients cannot list or call it. Edit the file and restart the server to change what is exposed.
+
+```yaml
+# Fallback for any tool not mentioned below
+default: true
+
+# Explicit per-tool on/off switches
+tools:
+  get_table_names: true
+  explore_table: true
+  get_full_schema: true
+  run_select_query: true
+  run_raw_query: false      # hidden from clients
+
+# Optional allow-list: if non-empty, ONLY these (plus tools:true) are exposed
+enable: []
+
+# Optional deny-list: always wins over everything else
+disable: []
+```
+
+**Resolution order per tool** (first match wins): `disable` → `tools` value → `enable` → whitelist mode (`enable` non-empty ⇒ off) → `default`. If the file is missing or empty, every tool is enabled. On start-up the server logs which tools were registered and which were disabled.
 
 ---
 
@@ -300,6 +435,34 @@ Tables: `users`, `user_profiles`, `roles`, `permissions`, `user_roles`, `role_pe
 
 ---
 
+## Testing
+
+Unit tests (guards, schema cache, config resolution) need no database. The
+end-to-end test in `tests/test_integration.py` exercises every tool against a
+real MySQL and **skips** automatically if one is not reachable.
+
+```bash
+# Unit tests only (no database needed)
+uv run pytest tests/test_guards.py
+
+# Spin up a throwaway MySQL for the integration test, then run everything
+docker run -d --name mcp-test-db \
+  -e MYSQL_ROOT_PASSWORD=testroot -e MYSQL_DATABASE=testdb \
+  -e MYSQL_USER=mcp -e MYSQL_PASSWORD=mcppass -p 13306:3306 \
+  -v "$PWD/database/table.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro" \
+  -v "$PWD/database/data.sql:/docker-entrypoint-initdb.d/02_data.sql:ro" \
+  mysql:8.4
+
+uv run pytest                       # all tests
+docker rm -f mcp-test-db            # tear the test DB down when done
+```
+
+The integration test connects to `127.0.0.1:13306` (`mcp`/`testdb`) by default;
+override with `MCP_TEST_HOST`, `MCP_TEST_PORT`, `MCP_TEST_USER`,
+`MCP_TEST_PASSWORD`, `MCP_TEST_DB`.
+
+---
+
 ## Project Structure
 
 ```
@@ -308,20 +471,31 @@ database-mcp-server/
 │   └── app/
 │       ├── main.py                  # FastMCP server entry point + lifespan
 │       ├── config/
-│       │   └── settings.py          # Pydantic-settings (loads .env)
+│       │   ├── settings.py          # Pydantic-settings (loads .env)
+│       │   ├── tool_config.py       # Loads enable_tools.yml, resolves on/off
+│       │   └── enable_tools.yml     # Which tools are exposed at start-up
 │       ├── core/
 │       │   ├── auth.py              # API key verification
 │       │   └── mysql_client.py      # Query validator + executor
 │       ├── tools/
-│       │   ├── __init__.py          # Five MCP tool definitions
-│       │   ├── connection.py        # Async pool (asyncmy)
+│       │   ├── __init__.py          # MCP tool registration (thin wrappers over the ops classes)
+│       │   ├── sql_base.py          # SqlOperations base class: shared guardrails + DB helpers
+│       │   ├── query_ops.py         # QueryOperations: listing / exploration / SELECT
+│       │   ├── schema_ops.py        # SchemaOperations: cached introspection + cache mgmt
+│       │   ├── row_ops.py           # RowOperations: insert / update / delete (DML)
+│       │   ├── column_ops.py        # ColumnOperations: add / drop / rename / modify column (DDL)
+│       │   ├── table_ops.py         # TableOperations: create / rename / truncate / drop table (DDL)
+│       │   ├── connection.py        # Async pool (asyncmy) + write/transaction helpers
 │       │   ├── rate_limit.py        # Sliding-window rate limiter
 │       │   ├── readonly_sql.py      # Token blocklist + prefix allowlist
+│       │   ├── schema_cache.py      # TTL cache for schema introspection
 │       │   └── excluded_tables.py   # Table exclusion checks
 │       └── prompts/                 # MCP prompt templates
 ├── database/
 │   ├── table.sql                    # Schema (18 tables)
 │   └── data.sql                     # Sample seed data
+├── tests/                           # Unit (test_guards) + integration (test_integration)
+├── .github/workflows/dev-ci.yml     # CI: build image + run tests on push to dev
 ├── .env.example                     # Environment variable template
 ├── .env                             # Your local config (gitignored)
 ├── src/.env                         # Local dev config for `cd src && mcp run` (gitignored)
